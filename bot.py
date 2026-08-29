@@ -1,347 +1,384 @@
-# -*- coding: utf-8 -*-
-import logging
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
-from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters, ContextTypes
+import os
 import json
-import os
+import logging
 from datetime import datetime
+from telegram import Update, ReplyKeyboardMarkup
+from telegram.ext import (
+    ApplicationBuilder,
+    CommandHandler,
+    MessageHandler,
+    ContextTypes,
+    filters,
+)
 
-# ========== التوكن ==========
-import os
-TOKEN = os.environ.get("8734917516:AAFkqA0MLDX6QDSte1rveE5be43Bv10Rm8g")  # ←←← غير السطر ده بالتوكن بتاعك
+# الإعدادات وتسجيل الأحداث
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
+)
 
+TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "8734917516:AAGPOKvCI57OODnLRVwNjj-xQB0RGsMl0cs")
 DATA_FILE = "data.json"
-SUPPORTED_CURRENCIES = ["EGP", "USD", "SAR", "EUR", "AED", "KWD", "QAR", "GBP"]
 
-# ========== دوال البيانات ==========
+# تحميل وقراءة البيانات
 def load_data():
-    if os.path.exists(DATA_FILE):
+    if not os.path.exists(DATA_FILE):
+        return {
+            "balance": 0.0,
+            "expenses": [],
+            "debts_to_me": [],
+            "debts_on_me": [],
+            "wishlist": []
+        }
+    try:
         with open(DATA_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {}
+            data = json.load(f)
+            data.setdefault("balance", 0.0)
+            data.setdefault("expenses", [])
+            data.setdefault("debts_to_me", [])
+            data.setdefault("debts_on_me", [])
+            data.setdefault("wishlist", [])
+            return data
+    except Exception as e:
+        logging.error(f"Error loading data: {e}")
+        return {
+            "balance": 0.0,
+            "expenses": [],
+            "debts_to_me": [],
+            "debts_on_me": [],
+            "wishlist": []
+        }
 
 def save_data(data):
     with open(DATA_FILE, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=4)
 
-def get_user_data(user_id):
-    data = load_data()
-    user_id = str(user_id)
-    if user_id not in data:
-        data[user_id] = {
-            "balance": 0,
-            "currency": "EGP",
-            "expenses": [],
-            "debts": [],
-            "waiting_for": None,
-            "unlocked": False
-        }
-        save_data(data)
-    if "unlocked" not in data[user_id]:
-        data[user_id]["unlocked"] = False
-        save_data(data)
-    return data[user_id]
-
-def update_user_data(user_id, user_data):
-    data = load_data()
-    data[str(user_id)] = user_data
-    save_data(data)
-
-# ========== لوحة الأزرار ==========
-def main_keyboard():
+# لوحة المفاتيح الرئيسية
+def get_main_keyboard():
     keyboard = [
-        [KeyboardButton("💰 المبلغ الرئيسي"), KeyboardButton("🛒 إضافة مصروف")],
-        [KeyboardButton("📊 عرض الرصيد"), KeyboardButton("📜 سجل المصروفات")],
-        [KeyboardButton("💳 الديون"), KeyboardButton("💱 تغيير العملة")],
-        [KeyboardButton("🗑️ مسح كل البيانات")]
+        ["💰 الرصيد الحالي", "➕ إضافة مصروف"],
+        ["📊 سجل المصاريف", "🛍️ ما أريد شراؤه"],
+        ["📥 ديون لي (أطلبها)", "📤 ديون عليّ (مطلوبة مني)"],
+        ["ℹ️ المساعدة والتعليمات"]
     ]
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
-# ========== أوامر ==========
+# أمر البداية /start
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    pass
-
-async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
-    text = update.message.text.strip()
-    user_data = get_user_data(user_id)
-
-    # ========== فتح البوت ==========
-    if text == "افتح مصاريفي":
-        user_data["unlocked"] = True
-        update_user_data(user_id, user_data)
-        await update.message.reply_text(
-            f"أهلاً يا {update.effective_user.first_name} 👋\n\n"
-            "تم فتح بوت المصاريف بنجاح.\n"
-            "استخدم الأزرار تحت للتحكم.\n\n"
-            "عشان تقفل البوت ابعت: اقفل مصاريفي",
-            reply_markup=main_keyboard()
-        )
-        return
-
-    # ========== قفل البوت ==========
-    if text == "اقفل مصاريفي":
-        user_data["unlocked"] = False
-        user_data["waiting_for"] = None
-        update_user_data(user_id, user_data)
-        await update.message.reply_text(
-            "تم قفل البوت.\n"
-            "عشان تفتحه تاني ابعت: افتح مصاريفي"
-        )
-        return
-
-    # ========== لو البوت مقفول مش هيرد ==========
-    if user_data.get("unlocked") != True:
-        return
-
-    # ========== الأزرار الرئيسية ==========
-    main_buttons = [
-        "💰 المبلغ الرئيسي", "🛒 إضافة مصروف", "📊 عرض الرصيد",
-        "📜 سجل المصروفات", "💳 الديون", "💱 تغيير العملة", "🗑️ مسح كل البيانات"
-    ]
-
-    if text in main_buttons:
-        user_data["waiting_for"] = None
-        update_user_data(user_id, user_data)
-
-        if text == "💰 المبلغ الرئيسي":
-            user_data["waiting_for"] = "set_balance"
-            update_user_data(user_id, user_data)
-            await update.message.reply_text(
-                f"اكتب المبلغ الرئيسي الجديد (بالعملة الحالية: {user_data['currency']}):\nمثال: 5000"
-            )
-            return
-
-        elif text == "🛒 إضافة مصروف":
-            user_data["waiting_for"] = "add_expense"
-            update_user_data(user_id, user_data)
-            await update.message.reply_text(
-                "اكتب المصروف بالشكل ده:\n\n"
-                "• اسم المبلغ\nمثال: أكل 75\n\n"
-                "• أو اسم المبلغ العملة\nمثال: أكل 20 USD\n\n"
-                f"العملة الافتراضية: {user_data['currency']}"
-            )
-            return
-
-        elif text == "📊 عرض الرصيد":
-            balance = user_data["balance"]
-            currency = user_data["currency"]
-            expenses_count = len(user_data["expenses"])
-            debts_count = len(user_data["debts"])
-
-            debts_summary = {}
-            for d in user_data["debts"]:
-                cur = d.get("currency", currency)
-                debts_summary[cur] = debts_summary.get(cur, 0) + d["amount"]
-
-            msg = f"💰 **المبلغ الرئيسي:** {balance:.2f} {currency}\n\n"
-            msg += f"📜 عدد المصروفات: {expenses_count}\n"
-            msg += f"💳 عدد الديون: {debts_count}\n"
-            if debts_summary:
-                msg += "\nإجمالي الديون:\n"
-                for cur, total in debts_summary.items():
-                    msg += f"• {total:.2f} {cur}\n"
-            await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=main_keyboard())
-            return
-
-        elif text == "📜 سجل المصروفات":
-            expenses = user_data["expenses"]
-            if not expenses:
-                await update.message.reply_text("مفيش مصروفات مسجلة لسه.", reply_markup=main_keyboard())
-                return
-            recent = expenses[-15:]
-            msg = "📜 **آخر المصروفات:**\n\n"
-            for exp in reversed(recent):
-                msg += f"• {exp['name']} → {exp['amount']:.2f} {exp['currency']}\n  📅 {exp['date']}\n\n"
-            await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=main_keyboard())
-            return
-
-        elif text == "💳 الديون":
-            keyboard = [
-                [InlineKeyboardButton("➕ إضافة دين جديد", callback_data="add_debt")],
-                [InlineKeyboardButton("📋 عرض كل الديون", callback_data="list_debts")],
-                [InlineKeyboardButton("🗑️ مسح كل الديون", callback_data="clear_debts")]
-            ]
-            await update.message.reply_text("قسم الديون:", reply_markup=InlineKeyboardMarkup(keyboard))
-            return
-
-        elif text == "💱 تغيير العملة":
-            user_data["waiting_for"] = "change_currency"
-            update_user_data(user_id, user_data)
-            await update.message.reply_text(
-                f"العملة الحالية: **{user_data['currency']}**\n\n"
-                f"اكتب رمز العملة:\n{', '.join(SUPPORTED_CURRENCIES)}",
-                parse_mode="Markdown"
-            )
-            return
-
-        elif text == "🗑️ مسح كل البيانات":
-            keyboard = [
-                [InlineKeyboardButton("✅ نعم، امسح كل حاجة", callback_data="confirm_clear")],
-                [InlineKeyboardButton("❌ لا، رجوع", callback_data="cancel_clear")]
-            ]
-            await update.message.reply_text(
-                "⚠️ هل أنت متأكد؟ سيتم مسح كل البيانات.",
-                reply_markup=InlineKeyboardMarkup(keyboard)
-            )
-            return
-
-    # ========== إدخال البيانات ==========
-    if user_data["waiting_for"] == "set_balance":
-        try:
-            amount = float(text.replace(",", "."))
-            user_data["balance"] = amount
-            user_data["waiting_for"] = None
-            update_user_data(user_id, user_data)
-            await update.message.reply_text(
-                f"✅ تم تعيين المبلغ الرئيسي إلى: **{amount:.2f} {user_data['currency']}**",
-                parse_mode="Markdown",
-                reply_markup=main_keyboard()
-            )
-        except:
-            await update.message.reply_text("❌ اكتب رقم صحيح (مثال: 5000)")
-        return
-
-    if user_data["waiting_for"] == "add_expense":
-        try:
-            parts = text.split()
-            if len(parts) < 2:
-                raise ValueError
-            currency = user_data["currency"]
-            if parts[-1].upper() in SUPPORTED_CURRENCIES:
-                currency = parts[-1].upper()
-                amount = float(parts[-2].replace(",", "."))
-                name = " ".join(parts[:-2])
-            else:
-                amount = float(parts[-1].replace(",", "."))
-                name = " ".join(parts[:-1])
-            if amount <= 0:
-                await update.message.reply_text("❌ المبلغ لازم يكون أكبر من صفر")
-                return
-            if currency == user_data["currency"]:
-                user_data["balance"] -= amount
-            expense = {
-                "name": name,
-                "amount": amount,
-                "currency": currency,
-                "date": datetime.now().strftime("%Y-%m-%d %H:%M")
-            }
-            user_data["expenses"].append(expense)
-            user_data["waiting_for"] = None
-            update_user_data(user_id, user_data)
-            msg = f"✅ تم تسجيل المصروف:\n📌 {name}\n💰 {amount:.2f} {currency}\n📅 {expense['date']}\n\n"
-            if currency == user_data["currency"]:
-                msg += f"الرصيد الحالي: {user_data['balance']:.2f} {user_data['currency']}"
-            else:
-                msg += "⚠️ عملة مختلفة، لم يتم الخصم من الرصيد."
-            await update.message.reply_text(msg, reply_markup=main_keyboard())
-        except:
-            await update.message.reply_text(
-                "❌ الصيغة غلط.\nاكتب: اسم المبلغ\nمثال: أكل 75\nأو: أكل 20 USD"
-            )
-        return
-
-    if user_data["waiting_for"] == "add_debt":
-        try:
-            parts = text.replace("-", " ").split()
-            if len(parts) < 2:
-                raise ValueError
-            currency = user_data["currency"]
-            if parts[-1].upper() in SUPPORTED_CURRENCIES:
-                currency = parts[-1].upper()
-                amount = float(parts[-2].replace(",", "."))
-                name = " ".join(parts[:-2])
-            else:
-                amount = float(parts[-1].replace(",", "."))
-                name = " ".join(parts[:-1])
-            debt = {
-                "name": name,
-                "amount": amount,
-                "currency": currency,
-                "date": datetime.now().strftime("%Y-%m-%d %H:%M")
-            }
-            user_data["debts"].append(debt)
-            user_data["waiting_for"] = None
-            update_user_data(user_id, user_data)
-            await update.message.reply_text(
-                f"✅ تم إضافة دين:\n👤 {name}\n💰 {amount:.2f} {currency}\n📅 {debt['date']}",
-                reply_markup=main_keyboard()
-            )
-        except:
-            await update.message.reply_text("❌ اكتب: اسم الشخص والمبلغ\nمثال: أحمد 150")
-        return
-
-    if user_data["waiting_for"] == "change_currency":
-        currency = text.upper().strip()
-        if currency in SUPPORTED_CURRENCIES:
-            user_data["currency"] = currency
-            user_data["waiting_for"] = None
-            update_user_data(user_id, user_data)
-            await update.message.reply_text(
-                f"✅ تم تغيير العملة إلى: **{currency}**",
-                parse_mode="Markdown",
-                reply_markup=main_keyboard()
-            )
-        else:
-            await update.message.reply_text(
-                f"❌ العملة مش مدعومة.\nالمتاح: {', '.join(SUPPORTED_CURRENCIES)}"
-            )
-        return
-
-    # رسالة افتراضية بعد الفتح
-    await update.message.reply_text("استخدم الأزرار الموجودة تحت.", reply_markup=main_keyboard())
-
-# ========== الأزرار المضمنة ==========
-async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    user_id = query.from_user.id
-    user_data = get_user_data(user_id)
-    data = query.data
-
-    if data == "add_debt":
-        user_data["waiting_for"] = "add_debt"
-        update_user_data(user_id, user_data)
-        await query.edit_message_text("اكتب اسم الشخص والمبلغ:\nمثال: أحمد 150\nأو: سارة 200 USD")
-
-    elif data == "list_debts":
-        if not user_data["debts"]:
-            await query.edit_message_text("مفيش ديون مسجلة حالياً.")
-            return
-        text = "📋 **قائمة الديون:**\n\n"
-        for i, debt in enumerate(user_data["debts"], 1):
-            text += f"{i}. {debt['name']} → {debt['amount']:.2f} {debt.get('currency', 'EGP')}\n"
-            text += f"   📅 {debt.get('date', '-')}\n\n"
-        await query.edit_message_text(text, parse_mode="Markdown")
-
-    elif data == "clear_debts":
-        user_data["debts"] = []
-        update_user_data(user_id, user_data)
-        await query.edit_message_text("✅ تم مسح كل الديون.")
-
-    elif data == "confirm_clear":
-        user_data["balance"] = 0
-        user_data["expenses"] = []
-        user_data["debts"] = []
-        user_data["waiting_for"] = None
-        update_user_data(user_id, user_data)
-        await query.edit_message_text("✅ تم مسح كل البيانات بنجاح.")
-
-    elif data == "cancel_clear":
-        await query.edit_message_text("تم الإلغاء.")
-
-# ========== تشغيل البوت ==========
-def main():
-    logging.basicConfig(
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-        level=logging.INFO
+    welcome_text = (
+        "👋 مرحباً بك في بوت إدارة المصاريف والديون الشخصية!\n\n"
+        "استخدم الأزرار بالأسفل للتنقل السريع، أو اكتب الأوامر المباشرة:\n\n"
+        "💵 *الرصيد والمصاريف:*\n"
+        "• `/balance 1000` لضبط الرصيد\n"
+        "• `/add_expense 50 غداء` لإضافة مصروف\n"
+        "• `/expenses` لعرض سجل المصاريف\n\n"
+        "📥 *ديون لي (عند الآخرين):*\n"
+        "• `/add_debt_to_me أحمد 200 سلفة`\n"
+        "• `/debts_to_me` لعرض القائمة\n"
+        "• `/pay_debt_to_me 1` لتسديد دين بالرقم\n\n"
+        "📤 *ديون عليّ (للآخرين):*\n"
+        "• `/add_debt_on_me محمد 500 إيجار`\n"
+        "• `/debts_on_me` لعرض القائمة\n"
+        "• `/pay_debt_on_me 1` لسداد دين بالرقم\n\n"
+        "🛍️ *قائمة المشتريات المستقبلية:*\n"
+        "• `/add_wish لابتوب جديد 15000`\n"
+        "• `/wishlist` لعرض القائمة والمجموع\n"
+        "• `/del_wish 1` لحذف بند تم شراؤه"
     )
-    app = Application.builder().token(TOKEN).build()
+    await update.message.reply_text(
+        welcome_text,
+        reply_markup=get_main_keyboard(),
+        parse_mode="Markdown"
+    )
+
+# الرصيد
+async def balance_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = load_data()
+    if context.args:
+        try:
+            new_balance = float(context.args[0])
+            data["balance"] = new_balance
+            save_data(data)
+            await update.message.reply_text(f"✅ تم تعديل الرصيد الحالي بنجاح إلى: *{new_balance:,.2f}*", parse_mode="Markdown")
+            return
+        except ValueError:
+            await update.message.reply_text("⚠️ يرجى إدخال رقم صحيح، مثال:\n`/balance 1500`", parse_mode="Markdown")
+            return
+
+    await update.message.reply_text(f"💰 رصيدك الحالي هو: *{data['balance']:,.2f}*", parse_mode="Markdown")
+
+# إضافة وعرض المصاريف
+async def add_expense_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = load_data()
+    if len(context.args) < 2:
+        await update.message.reply_text("⚠️ طريقة الاستخدام:\n`/add_expense المبلغ الوصف`\nمثال: `/add_expense 45 سوبرماركت`", parse_mode="Markdown")
+        return
+
+    try:
+        amount = float(context.args[0])
+        description = " ".join(context.args[1:])
+        date_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+        data["expenses"].append({
+            "amount": amount,
+            "description": description,
+            "date": date_str
+        })
+        data["balance"] -= amount
+        save_data(data)
+
+        await update.message.reply_text(
+            f"✅ تم تسجيل المصروف: *{amount:,.2f}* ({description})\n"
+            f"💰 الرصيد المتبقي: *{data['balance']:,.2f}*",
+            parse_mode="Markdown"
+        )
+    except ValueError:
+        await update.message.reply_text("⚠️ يرجى إدخال مبلغ صحيح في البداية.")
+
+async def expenses_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = load_data()
+    if not data["expenses"]:
+        await update.message.reply_text("📊 سجل المصاريف فارغ حتى الآن.")
+        return
+
+    text = "📊 *آخر المصاريف المسجلة:*\n\n"
+    total = 0.0
+    for i, exp in enumerate(reversed(data["expenses"][-15:]), 1):
+        text += f"{i}. *{exp['amount']:,.2f}* — {exp['description']} _({exp['date']})_\n"
+        total += exp["amount"]
+
+    text += f"\n💵 إجمالي آخر المصاريف المعروضة: *{total:,.2f}*"
+    await update.message.reply_text(text, parse_mode="Markdown")
+
+# 1. ديون لي (أطلبها من الناس)
+async def add_debt_to_me(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = load_data()
+    if len(context.args) < 2:
+        await update.message.reply_text("⚠️ طريقة الاستخدام:\n`/add_debt_to_me الاسم المبلغ تفاصيل`\nمثال: `/add_debt_to_me أحمد 300 سلفة`", parse_mode="Markdown")
+        return
+
+    try:
+        person = context.args[0]
+        amount = float(context.args[1])
+        details = " ".join(context.args[2:]) if len(context.args) > 2 else "بدون تفاصيل"
+        date_str = datetime.now().strftime("%Y-%m-%d")
+
+        data["debts_to_me"].append({
+            "person": person,
+            "amount": amount,
+            "details": details,
+            "date": date_str
+        })
+        save_data(data)
+
+        await update.message.reply_text(f"✅ تم تسجيل دين لك على *{person}* بمبلغ: *{amount:,.2f}*", parse_mode="Markdown")
+    except ValueError:
+        await update.message.reply_text("⚠️ يرجى التأكد من كتابة المبلغ كرقم صحيح.")
+
+async def list_debts_to_me(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = load_data()
+    if not data["debts_to_me"]:
+        await update.message.reply_text("📥 ليس لديك أي ديون مسجلة عند الآخرين.")
+        return
+
+    text = "📥 *قائمة الديون التي تطلبها من الناس:*\n\n"
+    total = 0.0
+    for i, item in enumerate(data["debts_to_me"], 1):
+        text += f"*{i}.* على `{item['person']}`: *{item['amount']:,.2f}* — {item['details']} _({item['date']})_\n"
+        total += item["amount"]
+
+    text += f"\n💰 *إجمالي ديونك عند الناس:* `{total:,.2f}`\n"
+    text += "💡 لتسديد دين وحذفه: `/pay_debt_to_me رقم_الدين`"
+    await update.message.reply_text(text, parse_mode="Markdown")
+
+async def pay_debt_to_me(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = load_data()
+    if not context.args:
+        await update.message.reply_text("⚠️ حدد رقم الدين المراد تسديده، مثال:\n`/pay_debt_to_me 1`", parse_mode="Markdown")
+        return
+
+    try:
+        idx = int(context.args[0]) - 1
+        if 0 <= idx < len(data["debts_to_me"]):
+            removed = data["debts_to_me"].pop(idx)
+            save_data(data)
+            await update.message.reply_text(f"🎉 تم تسديد وشطب دين *{removed['person']}* بقيمة *{removed['amount']:,.2f}* بنجاح!", parse_mode="Markdown")
+        else:
+            await update.message.reply_text("❌ رقم الدين غير موجود في القائمة.")
+    except ValueError:
+        await update.message.reply_text("⚠️ يرجى كتابة رقم صحيح.")
+
+# 2. ديون عليّ (مطلوبة مني للناس)
+async def add_debt_on_me(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = load_data()
+    if len(context.args) < 2:
+        await update.message.reply_text("⚠️ طريقة الاستخدام:\n`/add_debt_on_me الاسم المبلغ تفاصيل`\nمثال: `/add_debt_on_me محمود 500 قسط`", parse_mode="Markdown")
+        return
+
+    try:
+        person = context.args[0]
+        amount = float(context.args[1])
+        details = " ".join(context.args[2:]) if len(context.args) > 2 else "بدون تفاصيل"
+        date_str = datetime.now().strftime("%Y-%m-%d")
+
+        data["debts_on_me"].append({
+            "person": person,
+            "amount": amount,
+            "details": details,
+            "date": date_str
+        })
+        save_data(data)
+
+        await update.message.reply_text(f"✅ تم تسجيل دين عليك لصالح *{person}* بمبلغ: *{amount:,.2f}*", parse_mode="Markdown")
+    except ValueError:
+        await update.message.reply_text("⚠️ يرجى التأكد من كتابة المبلغ كرقم صحيح.")
+
+async def list_debts_on_me(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = load_data()
+    if not data["debts_on_me"]:
+        await update.message.reply_text("📤 ليس عليك أي ديون مسجلة للآخرين، ما شاء الله!")
+        return
+
+    text = "📤 *قائمة الديون المطلوبة منك للناس:*\n\n"
+    total = 0.0
+    for i, item in enumerate(data["debts_on_me"], 1):
+        text += f"*{i}.* لصالح `{item['person']}`: *{item['amount']:,.2f}* — {item['details']} _({item['date']})_\n"
+        total += item["amount"]
+
+    text += f"\n⚠️ *إجمالي الديون المطلوبة منك:* `{total:,.2f}`\n"
+    text += "💡 لسداد دين وشطبه: `/pay_debt_on_me رقم_الدين`"
+    await update.message.reply_text(text, parse_mode="Markdown")
+
+async def pay_debt_on_me(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = load_data()
+    if not context.args:
+        await update.message.reply_text("⚠️ حدد رقم الدين المراد سداده، مثال:\n`/pay_debt_on_me 1`", parse_mode="Markdown")
+        return
+
+    try:
+        idx = int(context.args[0]) - 1
+        if 0 <= idx < len(data["debts_on_me"]):
+            removed = data["debts_on_me"].pop(idx)
+            save_data(data)
+            await update.message.reply_text(f"✅ تم سداد وشطب دين *{removed['person']}* بقيمة *{removed['amount']:,.2f}* بنجاح!", parse_mode="Markdown")
+        else:
+            await update.message.reply_text("❌ رقم الدين غير موجود في القائمة.")
+    except ValueError:
+        await update.message.reply_text("⚠️ يرجى كتابة رقم صحيح.")
+
+# 3. قائمة ما أريد شراؤه مستقبلاً (Wishlist)
+async def add_wish(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = load_data()
+    if not context.args:
+        await update.message.reply_text("⚠️ طريقة الاستخدام:\n`/add_wish اسم الغرض السعر_التقريبي`\nمثال: `/add_wish سماعة بلوتوث 800`", parse_mode="Markdown")
+        return
+
+    # استخراج السعر لو كتبه في النهاية
+    args = list(context.args)
+    price = 0.0
+    try:
+        price = float(args[-1])
+        item_name = " ".join(args[:-1])
+    except ValueError:
+        item_name = " ".join(args)
+
+    if not item_name:
+        item_name = f"غرض بسعر {price:,.2f}"
+
+    data["wishlist"].append({
+        "item": item_name,
+        "price": price,
+        "date": datetime.now().strftime("%Y-%m-%d")
+    })
+    save_data(data)
+
+    price_str = f" بسعر تقديري *{price:,.2f}*" if price > 0 else ""
+    await update.message.reply_text(f"🛍️ تم إضافة *{item_name}*{price_str} إلى قائمة المشتريات المستقبلية!", parse_mode="Markdown")
+
+async def list_wishlist(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = load_data()
+    if not data["wishlist"]:
+        await update.message.reply_text("🛍️ قائمة المشتريات المستقبلية فارغة.\nأضف أغراضك عبر: `/add_wish اسم_الغرض السعر`", parse_mode="Markdown")
+        return
+
+    text = "🛍️ *قائمة ما تريد شراؤه مستقبلاً:*\n\n"
+    total = 0.0
+    for i, item in enumerate(data["wishlist"], 1):
+        price_val = item.get("price", 0.0)
+        total += price_val
+        p_txt = f"— *{price_val:,.2f}*" if price_val > 0 else ""
+        text += f"*{i}.* {item['item']} {p_txt}\n"
+
+    if total > 0:
+        text += f"\n📊 *إجمالي المبلغ التقديري المطلوب:* `{total:,.2f}`\n"
+    text += "💡 لحذف غرض بعد شرائه: `/del_wish الرقم`"
+    await update.message.reply_text(text, parse_mode="Markdown")
+
+async def del_wish(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = load_data()
+    if not context.args:
+        await update.message.reply_text("⚠️ حدد رقم الغرض لحذفه، مثال:\n`/del_wish 1`", parse_mode="Markdown")
+        return
+
+    try:
+        idx = int(context.args[0]) - 1
+        if 0 <= idx < len(data["wishlist"]):
+            removed = data["wishlist"].pop(idx)
+            save_data(data)
+            await update.message.reply_text(f"🗑️ تم حذف *{removed['item']}* من قائمة المشتريات المستقبلية!", parse_mode="Markdown")
+        else:
+            await update.message.reply_text("❌ الرقم غير موجود في القائمة.")
+    except ValueError:
+        await update.message.reply_text("⚠️ يرجى كتابة رقم صحيح.")
+
+# معالج ضغطات أزرار الكيبورد
+async def handle_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    if text == "💰 الرصيد الحالي":
+        await balance_cmd(update, context)
+    elif text == "➕ إضافة مصروف":
+        await update.message.reply_text("📝 لإضافة مصروف اكتب:\n`/add_expense المبلغ الوصف`\nمثال: `/add_expense 30 قهوة`", parse_mode="Markdown")
+    elif text == "📊 سجل المصاريف":
+        await expenses_cmd(update, context)
+    elif text == "📥 ديون لي (أطلبها)":
+        await list_debts_to_me(update, context)
+    elif text == "📤 ديون عليّ (مطلوبة مني)":
+        await list_debts_on_me(update, context)
+    elif text == "🛍️ ما أريد شراؤه":
+        await list_wishlist(update, context)
+    elif text == "ℹ️ المساعدة والتعليمات":
+        await start(update, context)
+
+# نقطة الانطلاق الرئيسية
+def main():
+    app = ApplicationBuilder().token(TOKEN).build()
+
+    # الأوامر الأساسية
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CallbackQueryHandler(button_handler))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-    print("البوت شغال الآن...")
-    app.run_polling()
+    app.add_handler(CommandHandler("help", start))
+    app.add_handler(CommandHandler("balance", balance_cmd))
+    app.add_handler(CommandHandler("add_expense", add_expense_cmd))
+    app.add_handler(CommandHandler("expenses", expenses_cmd))
+
+    # أوامر ديون لي
+    app.add_handler(CommandHandler("add_debt_to_me", add_debt_to_me))
+    app.add_handler(CommandHandler("debts_to_me", list_debts_to_me))
+    app.add_handler(CommandHandler("pay_debt_to_me", pay_debt_to_me))
+
+    # أوامر ديون عليّ
+    app.add_handler(CommandHandler("add_debt_on_me", add_debt_on_me))
+    app.add_handler(CommandHandler("debts_on_me", list_debts_on_me))
+    app.add_handler(CommandHandler("pay_debt_on_me", pay_debt_on_me))
+
+    # أوامر قائمة الأمنيات/المشتريات
+    app.add_handler(CommandHandler("add_wish", add_wish))
+    app.add_handler(CommandHandler("wishlist", list_wishlist))
+    app.add_handler(CommandHandler("del_wish", del_wish))
+
+    # معالج النصوص والأزرار
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_buttons))
+
+    print("🤖 البوت يعمل بنجاح...")
+    app.run_polling(drop_pending_updates=True)
 
 if __name__ == "__main__":
     main()
